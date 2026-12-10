@@ -7,7 +7,13 @@
 <main><section class="panel"><div class="controls"><button class="primary" id="play">▶ Mulai</button><button id="pause">Ⅱ Jeda</button><button id="reset">↺ Ulang</button>
 <label class="small">Kecepatan <select id="speed"><option value="1">1×</option><option value="5" selected>5×</option><option value="10">10×</option><option value="30">30×</option><option value="60">60×</option></select></label>
 <label class="small">Rute <select id="filter"><option value="Semua">Semua rute</option><option>Rute 1</option><option>Rute 2</option><option>Rute 3</option></select></label>
-<label class="small">Latar <select id="base"><option value="sat">Satelit</option><option value="street">Peta jalan</option></select></label></div><div id="map"></div>
+<label class="small">Latar <select id="base"><option value="sat">Satelit</option><option value="street">Peta jalan</option></select></label></div><div id="map"></div><div id="gpsbox" style="margin-top:12px;padding:12px;border:1px solid #dce3e9;border-radius:10px;background:#f8fafc">
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="primary" id="locate">◎ Gunakan Lokasi Saya</button><span class="small">Perlu izin lokasi dari browser.</span></div>
+<div id="gpsstatus" class="small" style="margin-top:8px">Lokasi belum diaktifkan.</div>
+<div id="neareststop" class="row">Halte terdekat: —</div>
+<div id="nearestbus" class="row">Bus terdekat: —</div>
+<p class="note" style="margin-bottom:0">Bus terdekat dihitung dari posisi bus pada animasi simulasi, bukan GPS armada secara langsung.</p>
+</div>
 <p class="note">Rute 1 = biru (gambar ketiga), Rute 2 = ungu (gambar kedua), Rute 3 = kuning (gambar pertama). Garis mengikuti titik-titik digitasi yang ditelusuri dari garis berwarna pada screenshot. Titik halte tetap memakai koordinat data awal. Karena gambar referensi tidak menyertakan georeferensi/koordinat setiap belokan, hasil ini adalah digitasi visual terkalibrasi ke titik halte, bukan survei GPS.</p></section>
 <aside class="panel"><div class="small">Waktu simulasi</div><div id="clock" style="font-size:28px;font-weight:bold">06:45</div>
 <div class="stats"><div class="stat"><span class="small">Armada</span><b>16 bus</b></div><div class="stat"><span class="small">Perjalanan berhasil</span><b>424 trip</b></div><div class="stat"><span class="small">Penumpang terangkut</span><b>4,896</b></div><div class="stat"><span class="small">Kapasitas/bus</span><b>30 orang</b></div></div><h3>Ringkasan rute</h3><div id="summary"></div><h3>Bus sedang bergerak</h3><div id="active" class="small">0 bus</div><div id="buslist"></div>
@@ -22,6 +28,33 @@ const sn={P1:"POOL",H1:"PKM",H2:"CH",H3:"RS",H4:"Klinik",H5:"Perpustakaan",H6:"G
 for(const [id,s] of Object.entries(D.stops))L.circleMarker([s.lat,s.lng],{radius:id==="P1"?7:5,color:"#263746",weight:1.5,fillColor:id==="P1"?"#f6c945":"white",fillOpacity:1}).addTo(map).bindTooltip(sn[id]+" ("+id+")");
 map.fitBounds(L.featureGroup(Object.values(lines)).getBounds().pad(.12));setTimeout(()=>map.invalidateSize(),250);
 let sim=405,playing=false,last=null,raf=null,markers={},maxEnd=Math.max(...D.trips.map(t=>t.ret));
+let userPosition=null,userMarker=null,userAccuracy=null;
+function distanceMeters(a,b){const R=6371000,rad=x=>x*Math.PI/180,dLat=rad(b[0]-a[0]),dLng=rad(b[1]-a[1]),x=Math.sin(dLat/2)**2+Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(dLng/2)**2;return 2*R*Math.asin(Math.sqrt(x))}
+function nearestStop(pos){return Object.entries(D.stops).map(([id,s])=>({id,name:sn[id],distance:distanceMeters(pos,[s.lat,s.lng])})).sort((a,b)=>a.distance-b.distance)[0]}
+function activeBusPositions(){return D.trips.filter(t=>sim>=t.dep&&sim<t.ret).map(t=>({trip:t,pos:interp(t.route,t.direction,(sim-t.dep)/(t.ret-t.dep))}))}
+function updateLocationInfo(){
+ if(!userPosition)return;
+ const s=nearestStop(userPosition);
+ document.getElementById('neareststop').textContent='Halte terdekat: '+s.name+' ('+s.id+') · '+Math.round(s.distance)+' m';
+ const buses=activeBusPositions().map(x=>({...x,distance:distanceMeters(userPosition,x.pos)})).sort((a,b)=>a.distance-b.distance);
+ document.getElementById('nearestbus').textContent=buses.length?'Bus terdekat pada simulasi: '+buses[0].trip.bus+' · '+buses[0].trip.route+' · '+Math.round(buses[0].distance)+' m':'Bus terdekat pada simulasi: tidak ada bus yang sedang bergerak.';
+}
+document.getElementById('locate').onclick=()=>{
+ const status=document.getElementById('gpsstatus');
+ if(!navigator.geolocation){status.textContent='Browser ini tidak mendukung geolokasi.';return}
+ status.textContent='Mengambil lokasi perangkat...';
+ navigator.geolocation.getCurrentPosition(p=>{
+  userPosition=[p.coords.latitude,p.coords.longitude];
+  if(userMarker)map.removeLayer(userMarker);if(userAccuracy)map.removeLayer(userAccuracy);
+  userMarker=L.marker(userPosition).addTo(map).bindPopup('Lokasi Anda').openPopup();
+  userAccuracy=L.circle(userPosition,{radius:p.coords.accuracy,color:'#1769aa',weight:1,fillOpacity:.08}).addTo(map);
+  map.setView(userPosition,16);
+  status.textContent='Lokasi ditemukan · akurasi sekitar '+Math.round(p.coords.accuracy)+' meter.';
+  updateLocationInfo();
+ },e=>{
+  status.textContent=e.code===1?'Izin lokasi ditolak. Aktifkan izin lokasi untuk situs ini di pengaturan browser.':e.code===2?'Lokasi perangkat tidak tersedia.':'Permintaan lokasi melewati batas waktu. Coba lagi.';
+ },{enableHighAccuracy:true,timeout:15000,maximumAge:10000});
+};
 function clock(m){m=Math.floor(m);return String(Math.floor(m/60)).padStart(2,'0')+":"+String(m%60).padStart(2,'0')}
 function interp(r,dir,p){let a=D.routes[r];if(dir==="Arah 2")a=[...a].reverse();let z=Math.max(0,Math.min(.999999,p))*(a.length-1),i=Math.floor(z),f=z-i;return[a[i][0]+(a[i+1][0]-a[i][0])*f,a[i][1]+(a[i+1][1]-a[i][1])*f]}
 function render(){document.getElementById('clock').textContent=clock(sim);let f=document.getElementById('filter').value;
@@ -29,7 +62,7 @@ for(const r of names){if(f==="Semua"||f===r){if(!map.hasLayer(lines[r]))lines[r]
 let active=D.trips.filter(t=>sim>=t.dep&&sim<t.ret&&(f==="Semua"||f===t.route)),ids=new Set(active.map(t=>t.bus+"-"+t.dep));
 for(let k of Object.keys(markers))if(!ids.has(k)){map.removeLayer(markers[k]);delete markers[k]}
 for(const t of active){let k=t.bus+"-"+t.dep,pos=interp(t.route,t.direction,(sim-t.dep)/(t.ret-t.dep));if(!markers[k]){let ic=L.divIcon({className:'',html:`<div style="width:17px;height:17px;border-radius:50%;background:${colors[t.route]};border:2px solid white;box-shadow:0 1px 5px #222"></div>`,iconSize:[17,17],iconAnchor:[8,8]});markers[k]=L.marker(pos,{icon:ic}).addTo(map).bindTooltip(t.bus+" · "+t.route+" · "+t.direction)}else markers[k].setLatLng(pos)}
-document.getElementById('active').textContent=active.length+" bus sedang bergerak";document.getElementById('buslist').innerHTML=active.length?active.map(t=>`<div class="row"><b>${t.bus}</b> · ${t.route} · ${t.direction}<br><span class="small">${clock(t.dep)}–${clock(t.ret)} · ${t.pax} penumpang · ${Math.round((sim-t.dep)/(t.ret-t.dep)*100)}%</span></div>`).join(''):'Tidak ada bus bergerak pada waktu ini.'}
+document.getElementById('active').textContent=active.length+" bus sedang bergerak";if(userPosition)updateLocationInfo();document.getElementById('buslist').innerHTML=active.length?active.map(t=>`<div class="row"><b>${t.bus}</b> · ${t.route} · ${t.direction}<br><span class="small">${clock(t.dep)}–${clock(t.ret)} · ${t.pax} penumpang · ${Math.round((sim-t.dep)/(t.ret-t.dep)*100)}%</span></div>`).join(''):'Tidak ada bus bergerak pada waktu ini.'}
 function tick(ts){if(!playing)return;if(last===null)last=ts;sim+=(ts-last)/1000*Number(document.getElementById('speed').value);last=ts;if(sim>maxEnd){sim=maxEnd;playing=false;last=null}render();if(playing)raf=requestAnimationFrame(tick)}
 document.getElementById('play').onclick=()=>{if(sim>=maxEnd)sim=405;playing=true;last=null;raf=requestAnimationFrame(tick)};document.getElementById('pause').onclick=()=>{playing=false;last=null;if(raf)cancelAnimationFrame(raf)};document.getElementById('reset').onclick=()=>{playing=false;last=null;sim=405;if(raf)cancelAnimationFrame(raf);render()};
 document.getElementById('filter').onchange=render;document.getElementById('base').onchange=e=>{if(e.target.value==="sat"){map.removeLayer(street);sat.addTo(map)}else{map.removeLayer(sat);street.addTo(map)}};
