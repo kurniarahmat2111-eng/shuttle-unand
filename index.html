@@ -32,7 +32,7 @@ const D={"trips":[{"bus":"BUS-01","route":"Rute 1","direction":"Arah 1","dep":41
 const map=L.map('map').setView([-0.915,100.459],15);
 const sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles &copy; Esri'});
 const street=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'});sat.addTo(map);
-const lines={};for(const r of names)lines[r]=L.polyline(D.routes[r],{color:colors[r],weight:5,opacity:.95,lineCap:'round',lineJoin:'round'}).addTo(map);
+const lines={};for(const r of names)lines[r]=L.polyline(D.routes[r],{color:colors[r],weight:5,opacity:r==="Rute 1"?0:.95,lineCap:'round',lineJoin:'round'}).addTo(map);
 const sn={P1:"POOL",H1:"PKM",H2:"CH",H3:"RS",H4:"Klinik",H5:"Perpustakaan",H6:"Gedung Futsal",H7:"Gedung F",H8:"Gedung J",H9:"FMIPA 1",H10:"Ekonomi 2",H11:"FIB 1",H12:"FT 1",H13:"FH 1",H14:"Kedokteran"};
 for(const [id,s] of Object.entries(D.stops))L.circleMarker([s.lat,s.lng],{radius:id==="P1"?7:5,color:"#263746",weight:1.5,fillColor:id==="P1"?"#f6c945":"white",fillOpacity:1}).addTo(map).bindTooltip(sn[id]+" ("+id+")");
 map.fitBounds(L.featureGroup(Object.values(lines)).getBounds().pad(.12));setTimeout(()=>map.invalidateSize(),250);
