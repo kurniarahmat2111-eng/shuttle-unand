@@ -13,6 +13,15 @@
 <div id="neareststop" class="row">Halte terdekat: —</div>
 <div id="nearestbus" class="row">Bus terdekat: —</div>
 <p class="note" style="margin-bottom:0">Bus terdekat dihitung dari posisi bus pada animasi simulasi, bukan GPS armada secara langsung.</p>
+</div><div id="etaBox" style="margin-top:12px;padding:12px;border:1px solid #dce3e9;border-radius:10px;background:#fff">
+<div style="font-weight:bold;margin-bottom:8px">Estimasi kedatangan bus di halte</div>
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+<label class="small" for="etaStop">Pilih halte</label>
+<select id="etaStop"></select>
+</div>
+<div id="etaRoute" class="small" style="margin-top:8px">Rute layanan akan ditentukan dari kedekatan halte dengan garis rute pada peta.</div>
+<div id="etaResults" style="margin-top:6px" class="small">Jalankan simulasi untuk melihat estimasi kedatangan.</div>
+<p class="note" style="margin-bottom:0">Estimasi dihitung dari jadwal dan posisi bus pada animasi. Akurasi mengikuti digitasi garis rute dan bukan informasi GPS armada aktual.</p>
 </div>
 <p class="note">Rute 1 = biru (gambar ketiga), Rute 2 = ungu (gambar kedua), Rute 3 = kuning (gambar pertama). Garis mengikuti titik-titik digitasi yang ditelusuri dari garis berwarna pada screenshot. Titik halte tetap memakai koordinat data awal. Karena gambar referensi tidak menyertakan georeferensi/koordinat setiap belokan, hasil ini adalah digitasi visual terkalibrasi ke titik halte, bukan survei GPS.</p></section>
 <aside class="panel"><div class="small">Waktu simulasi</div><div id="clock" style="font-size:28px;font-weight:bold">06:45</div>
@@ -29,6 +38,45 @@ for(const [id,s] of Object.entries(D.stops))L.circleMarker([s.lat,s.lng],{radius
 map.fitBounds(L.featureGroup(Object.values(lines)).getBounds().pad(.12));setTimeout(()=>map.invalidateSize(),250);
 let sim=405,playing=false,last=null,raf=null,markers={},maxEnd=Math.max(...D.trips.map(t=>t.ret));
 let userPosition=null,userMarker=null,userAccuracy=null;
+const etaSelect=document.getElementById('etaStop');
+etaSelect.innerHTML=Object.keys(D.stops).map(id=>'<option value="'+id+'">'+sn[id]+' ('+id+')</option>').join('');
+function stopRouteProjection(id){
+ const s=D.stops[id],p=[s.lat,s.lng],opts=[];
+ for(const [route,pts] of Object.entries(D.routes)){
+  let best={dist:Infinity,frac:0};
+  for(let i=0;i<pts.length-1;i++){
+   const a=pts[i],b=pts[i+1],lat0=(p[0]+a[0]+b[0])/3*Math.PI/180;
+   const sx=111320*Math.cos(lat0),sy=111320;
+   const ax=(a[1]-p[1])*sx,ay=(a[0]-p[0])*sy,bx=(b[1]-p[1])*sx,by=(b[0]-p[0])*sy;
+   const dx=bx-ax,dy=by-ay,den=dx*dx+dy*dy,t=den?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/den)):0;
+   const dist=Math.hypot(ax+t*dx,ay+t*dy);
+   if(dist<best.dist)best={dist,frac:(i+t)/(pts.length-1)};
+  }
+  opts.push({route,dist:best.dist,frac:best.frac});
+ }
+ return opts.sort((a,b)=>a.dist-b.dist)[0];
+}
+function updateEta(){
+ const id=etaSelect.value,proj=stopRouteProjection(id),route=proj.route;
+ document.getElementById('etaRoute').textContent='Rute terdekat: '+route+' · sekitar '+Math.round(proj.dist)+' m dari garis digitasi.';
+ const candidates=[];
+ for(const t of D.trips.filter(x=>x.route===route)){
+  const sf=t.direction==='Arah 2'?1-proj.frac:proj.frac;
+  const duration=t.ret-t.dep;
+  let wait;
+  if(sim>=t.dep&&sim<t.ret){
+   const progress=(sim-t.dep)/duration;
+   if(sf<progress)continue;
+   wait=(sf-progress)*duration;
+  }else if(sim<t.dep){wait=(t.dep-sim)+sf*duration;}
+  else continue;
+  candidates.push({bus:t.bus,direction:t.direction,wait,arrival:sim+wait,pax:t.pax});
+ }
+ candidates.sort((a,b)=>a.wait-b.wait);
+ const top=candidates.slice(0,3);
+ document.getElementById('etaResults').innerHTML=top.length?top.map(x=>'<div class="row"><b>'+x.bus+'</b> · '+x.direction+'<br><span class="small">Perkiraan tiba '+clock(x.arrival)+' · sekitar '+Math.max(0,Math.ceil(x.wait))+' menit lagi · '+x.pax+' penumpang pada trip</span></div>').join(''):'Tidak ada kedatangan berikutnya yang terjadwal pada sisa simulasi untuk halte/rute terpilih.';
+}
+etaSelect.onchange=updateEta;
 function distanceMeters(a,b){const R=6371000,rad=x=>x*Math.PI/180,dLat=rad(b[0]-a[0]),dLng=rad(b[1]-a[1]),x=Math.sin(dLat/2)**2+Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(dLng/2)**2;return 2*R*Math.asin(Math.sqrt(x))}
 function nearestStop(pos){return Object.entries(D.stops).map(([id,s])=>({id,name:sn[id],distance:distanceMeters(pos,[s.lat,s.lng])})).sort((a,b)=>a.distance-b.distance)[0]}
 function activeBusPositions(){return D.trips.filter(t=>sim>=t.dep&&sim<t.ret).map(t=>({trip:t,pos:interp(t.route,t.direction,(sim-t.dep)/(t.ret-t.dep))}))}
@@ -62,7 +110,7 @@ for(const r of names){if(f==="Semua"||f===r){if(!map.hasLayer(lines[r]))lines[r]
 let active=D.trips.filter(t=>sim>=t.dep&&sim<t.ret&&(f==="Semua"||f===t.route)),ids=new Set(active.map(t=>t.bus+"-"+t.dep));
 for(let k of Object.keys(markers))if(!ids.has(k)){map.removeLayer(markers[k]);delete markers[k]}
 for(const t of active){let k=t.bus+"-"+t.dep,pos=interp(t.route,t.direction,(sim-t.dep)/(t.ret-t.dep));if(!markers[k]){let ic=L.divIcon({className:'',html:`<div style="width:17px;height:17px;border-radius:50%;background:${colors[t.route]};border:2px solid white;box-shadow:0 1px 5px #222"></div>`,iconSize:[17,17],iconAnchor:[8,8]});markers[k]=L.marker(pos,{icon:ic}).addTo(map).bindTooltip(t.bus+" · "+t.route+" · "+t.direction)}else markers[k].setLatLng(pos)}
-document.getElementById('active').textContent=active.length+" bus sedang bergerak";if(userPosition)updateLocationInfo();document.getElementById('buslist').innerHTML=active.length?active.map(t=>`<div class="row"><b>${t.bus}</b> · ${t.route} · ${t.direction}<br><span class="small">${clock(t.dep)}–${clock(t.ret)} · ${t.pax} penumpang · ${Math.round((sim-t.dep)/(t.ret-t.dep)*100)}%</span></div>`).join(''):'Tidak ada bus bergerak pada waktu ini.'}
+document.getElementById('active').textContent=active.length+" bus sedang bergerak";if(userPosition)updateLocationInfo();updateEta();document.getElementById('buslist').innerHTML=active.length?active.map(t=>`<div class="row"><b>${t.bus}</b> · ${t.route} · ${t.direction}<br><span class="small">${clock(t.dep)}–${clock(t.ret)} · ${t.pax} penumpang · ${Math.round((sim-t.dep)/(t.ret-t.dep)*100)}%</span></div>`).join(''):'Tidak ada bus bergerak pada waktu ini.'}
 function tick(ts){if(!playing)return;if(last===null)last=ts;sim+=(ts-last)/1000*Number(document.getElementById('speed').value);last=ts;if(sim>maxEnd){sim=maxEnd;playing=false;last=null}render();if(playing)raf=requestAnimationFrame(tick)}
 document.getElementById('play').onclick=()=>{if(sim>=maxEnd)sim=405;playing=true;last=null;raf=requestAnimationFrame(tick)};document.getElementById('pause').onclick=()=>{playing=false;last=null;if(raf)cancelAnimationFrame(raf)};document.getElementById('reset').onclick=()=>{playing=false;last=null;sim=405;if(raf)cancelAnimationFrame(raf);render()};
 document.getElementById('filter').onchange=render;document.getElementById('base').onchange=e=>{if(e.target.value==="sat"){map.removeLayer(street);sat.addTo(map)}else{map.removeLayer(sat);street.addTo(map)}};
