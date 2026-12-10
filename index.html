@@ -40,41 +40,66 @@ let sim=405,playing=false,last=null,raf=null,markers={},maxEnd=Math.max(...D.tri
 let userPosition=null,userMarker=null,userAccuracy=null;
 const etaSelect=document.getElementById('etaStop');
 etaSelect.innerHTML=Object.keys(D.stops).map(id=>'<option value="'+id+'">'+sn[id]+' ('+id+')</option>').join('');
-function stopRouteProjection(id){
- const s=D.stops[id],p=[s.lat,s.lng],opts=[];
- for(const [route,pts] of Object.entries(D.routes)){
-  let best={dist:Infinity,frac:0};
-  for(let i=0;i<pts.length-1;i++){
-   const a=pts[i],b=pts[i+1],lat0=(p[0]+a[0]+b[0])/3*Math.PI/180;
-   const sx=111320*Math.cos(lat0),sy=111320;
-   const ax=(a[1]-p[1])*sx,ay=(a[0]-p[0])*sy,bx=(b[1]-p[1])*sx,by=(b[0]-p[0])*sy;
-   const dx=bx-ax,dy=by-ay,den=dx*dx+dy*dy,t=den?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/den)):0;
-   const dist=Math.hypot(ax+t*dx,ay+t*dy);
-   if(dist<best.dist)best={dist,frac:(i+t)/(pts.length-1)};
-  }
-  opts.push({route,dist:best.dist,frac:best.frac});
- }
- return opts.sort((a,b)=>a.dist-b.dist)[0];
+const ROUTE_STOPS={
+ "Rute 1":["P1","H6","H9","H12","H13","P1"],
+ "Rute 2":["P1","H11","H10","H5","H8","H7","P1"],
+ "Rute 3":["P1","H1","H2","H14","H4","H3","P1"]
+};
+function distancePointSegment(p,a,b){
+ const lat0=(p[0]+a[0]+b[0])/3*Math.PI/180,sx=111320*Math.cos(lat0),sy=111320;
+ const ax=(a[1]-p[1])*sx,ay=(a[0]-p[0])*sy,bx=(b[1]-p[1])*sx,by=(b[0]-p[0])*sy;
+ const dx=bx-ax,dy=by-ay,den=dx*dx+dy*dy,t=den?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/den)):0;
+ return {distance:Math.hypot(ax+t*dx,ay+t*dy),t};
 }
+function routeStopFraction(route,id){
+ const pts=D.routes[route],s=D.stops[id],p=[s.lat,s.lng];
+ const seg=[],lengths=[];let total=0;
+ for(let i=0;i<pts.length-1;i++){
+  const a=pts[i],b=pts[i+1],lat=(a[0]+b[0])/2*Math.PI/180;
+  const len=Math.hypot((b[1]-a[1])*111320*Math.cos(lat),(b[0]-a[0])*111320);
+  lengths.push(len);total+=len;
+ }
+ let best={distance:Infinity,fraction:0},acc=0;
+ for(let i=0;i<pts.length-1;i++){
+  const pr=distancePointSegment(p,pts[i],pts[i+1]);
+  if(pr.distance<best.distance)best={distance:pr.distance,fraction:total?(acc+lengths[i]*pr.t)/total:0};
+  acc+=lengths[i];
+ }
+ return best;
+}
+function routeServesStop(route,id){return ROUTE_STOPS[route].includes(id)}
 function updateEta(){
- const id=etaSelect.value,proj=stopRouteProjection(id),route=proj.route;
- document.getElementById('etaRoute').textContent='Rute terdekat: '+route+' · sekitar '+Math.round(proj.dist)+' m dari garis digitasi.';
+ const id=etaSelect.value;
+ const served=Object.keys(ROUTE_STOPS).filter(route=>routeServesStop(route,id));
+ if(!served.length){
+  document.getElementById('etaRoute').textContent='Belum ada rute yang ditetapkan melayani halte ini.';
+  document.getElementById('etaResults').textContent='Tidak tersedia estimasi untuk halte ini.';
+  return;
+ }
+ const label=served.join(', ');
+ document.getElementById('etaRoute').textContent='Rute yang melayani halte: '+label+' · berdasarkan urutan halte yang ditetapkan.';
  const candidates=[];
- for(const t of D.trips.filter(x=>x.route===route)){
-  const sf=t.direction==='Arah 2'?1-proj.frac:proj.frac;
-  const duration=t.ret-t.dep;
-  let wait;
-  if(sim>=t.dep&&sim<t.ret){
-   const progress=(sim-t.dep)/duration;
-   if(sf<progress)continue;
-   wait=(sf-progress)*duration;
-  }else if(sim<t.dep){wait=(t.dep-sim)+sf*duration;}
-  else continue;
-  candidates.push({bus:t.bus,direction:t.direction,wait,arrival:sim+wait,pax:t.pax});
+ for(const route of served){
+  const sequence=ROUTE_STOPS[route];
+  let forwardFraction;
+  if(id==='P1')forwardFraction=1;
+  else forwardFraction=routeStopFraction(route,id).fraction;
+  for(const t of D.trips.filter(x=>x.route===route)){
+   const sf=t.direction==='Arah 2'?1-forwardFraction:forwardFraction;
+   const duration=t.ret-t.dep;
+   let wait;
+   if(sim>=t.dep&&sim<t.ret){
+    const progress=(sim-t.dep)/duration;
+    if(sf+0.0001<progress)continue;
+    wait=Math.max(0,(sf-progress)*duration);
+   }else if(sim<t.dep){wait=(t.dep-sim)+sf*duration;}
+   else continue;
+   candidates.push({bus:t.bus,route,direction:t.direction,wait,arrival:sim+wait,pax:t.pax});
+  }
  }
  candidates.sort((a,b)=>a.wait-b.wait);
  const top=candidates.slice(0,3);
- document.getElementById('etaResults').innerHTML=top.length?top.map(x=>'<div class="row"><b>'+x.bus+'</b> · '+x.direction+'<br><span class="small">Perkiraan tiba '+clock(x.arrival)+' · sekitar '+Math.max(0,Math.ceil(x.wait))+' menit lagi · '+x.pax+' penumpang pada trip</span></div>').join(''):'Tidak ada kedatangan berikutnya yang terjadwal pada sisa simulasi untuk halte/rute terpilih.';
+ document.getElementById('etaResults').innerHTML=top.length?top.map(x=>'<div class="row"><b>'+x.bus+'</b> · '+x.route+' · '+x.direction+'<br><span class="small">Perkiraan tiba '+clock(x.arrival)+' · sekitar '+Math.max(0,Math.ceil(x.wait))+' menit lagi · '+x.pax+' penumpang pada trip</span></div>').join(''):'Tidak ada kedatangan berikutnya yang terjadwal pada sisa simulasi untuk rute yang melayani halte ini.';
 }
 etaSelect.onchange=updateEta;
 function distanceMeters(a,b){const R=6371000,rad=x=>x*Math.PI/180,dLat=rad(b[0]-a[0]),dLng=rad(b[1]-a[1]),x=Math.sin(dLat/2)**2+Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(dLng/2)**2;return 2*R*Math.asin(Math.sqrt(x))}
